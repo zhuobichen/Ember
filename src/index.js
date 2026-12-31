@@ -515,8 +515,17 @@ function collectBurnFiles(targets) {
   const files = [];
   const missing = [];
   const seen = new Set();
+  // 预览只是给人看的，别为它把整棵树走完：目录里遇到符号链接环或超大树时，
+  // 这里要及时停下并如实说明「预览截断」，而不是把进程拖死。
+  const MAX_ENTRIES = 20000;
+  let truncated = false;
 
   const walk = (target) => {
+    if (truncated) return;
+    if (files.length + missing.length >= MAX_ENTRIES) {
+      truncated = true;
+      return;
+    }
     if (seen.has(target)) return;
     seen.add(target);
 
@@ -538,7 +547,7 @@ function collectBurnFiles(targets) {
   };
 
   targets.forEach(walk);
-  return { files, missing };
+  return { files, missing, truncated };
 }
 
 /**
@@ -546,7 +555,7 @@ function collectBurnFiles(targets) {
  * 这里必须先说清要销毁什么，不能复用 generate 那句「保留输入文件」。
  */
 function printBurnWarning(targets) {
-  const { files, missing } = collectBurnFiles(targets);
+  const { files, missing, truncated } = collectBurnFiles(targets);
   const previewLimit = 20;
 
   console.log('⚠ 破坏性操作：burn 不创建临时副本，你指定的文件会被覆写并删除，不可撤销。');
@@ -555,6 +564,9 @@ function printBurnWarning(targets) {
   }
   if (files.length > previewLimit) {
     console.log(`    … 其余 ${files.length - previewLimit} 个文件未逐一列出`);
+  }
+  if (truncated) {
+    console.log('    … 路径过多，预览已截断（实际销毁范围更大，务必先备份）');
   }
   for (const target of missing) {
     console.log(`    - ${target}（当前不存在）`);
