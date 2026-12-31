@@ -14,6 +14,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Verify scratch data isolation
+        run: node --test tests/*.test.js
       - run: npm install
       - name: Syntax check src and valley/server
         run: |

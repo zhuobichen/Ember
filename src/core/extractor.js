@@ -52,7 +52,6 @@ const execAsync = promisify(exec);
 
 export class MessageExtractor {
   constructor() {
-    this.tempDir = path.join(process.cwd(), 'output', 'temp');
     this.wechatDB = null;
   }
 
@@ -1691,12 +1690,6 @@ export class MessageExtractor {
     return merged;
   }
 
-  cleanTemp() {
-    if (fs.existsSync(this.tempDir)) {
-      const files = fs.readdirSync(this.tempDir);
-      for (const file of files) {
-        if (file.endsWith('.json')) fs.unlinkSync(path.join(this.tempDir, file));
-      }
-    }
-  }
+  // Kept for compatibility. The extractor owns no files in the shared output/temp.
+  cleanTemp() {}
 }

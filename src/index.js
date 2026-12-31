@@ -24,6 +24,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { WechatAdapter } from './adapters/wechat-adapter.js';
 import { QQAdapter } from './adapters/qq-adapter.js';
 import { FeishuAdapter } from './adapters/feishu-adapter.js';
+import { checkOutputPaths, createRunDirectory, readSince } from './core/run-directory.js';
 import { DataMerger } from './core/merge.js';
 import { MonumentAnalyzer } from './core/analyzer.js';
 import { MonumentGenerator } from './core/generator.js';
@@ -81,7 +82,7 @@ program
   .option('--wechat-limit <n>', '微信导出条数上限（0 = 全部）')
   .option('--qzone-uin <qq>', 'QQ空间 QQ 号')
   .option('--qzone-cookie <cookie>', 'QQ空间登录 cookie（省略则自动读 qchat-cli/.qzone-cookie）')
-  .option('--no-burn', '不焚毁原始数据（调试用）')
+  .option('--no-burn', '保留本次运行的临时数据（输入文件始终保留）')
   .option('--provider <name>', 'AI 提供商: deepseek | claude', 'deepseek')
   .option('--output <dir>', '输出目录', './output')
   .option('--since <when>', '只要这个时间之后的消息（ISO 日期或秒级时间戳）')
@@ -173,21 +174,31 @@ async function generateMonument(options) {
   console.log('║     一个人的纪念碑 · 生成器          ║');
   console.log('╚══════════════════════════════════════╝\n');
 
-  const tempDir = path.join(options.output, 'temp');
-  const filesToBurn = [];
-
-  // 确保目录存在
-  fs.mkdirSync(tempDir, { recursive: true });
-  fs.mkdirSync(options.output, { recursive: true });
-
-  // ========== 第1步：数据采集 ==========
-  console.log('【第1步】数据采集');
-  const dataList = [];
-
   if (options.listCelebrities) {
     listCelebrities();
     process.exit(0);
   }
+
+  const startedAt = new Date().toISOString();
+  const analyzer = new MonumentAnalyzer({ provider: options.provider });
+  checkOutputPaths(options);
+  const stateFile = path.join(process.cwd(), '.ember-state.json');
+  let since = null;
+  if (options.since) {
+    const raw = String(options.since);
+    const asNum = Number(raw);
+    since = Number.isFinite(asNum) && raw.trim() !== '' && !raw.includes('-')
+      ? asNum
+      : Math.floor(new Date(raw).getTime() / 1000);
+    if (!Number.isFinite(since)) throw new Error(`--since 无法解析: ${raw}`);
+  } else if (options.incremental) {
+    since = readSince(stateFile);
+  }
+
+  const tempDir = createRunDirectory(options.output);
+  const filesToBurn = [];
+  console.log('【第1步】数据采集');
+  const dataList = [];
 
   if (options.celebrity) {
     console.log('  加载名人数据集...');
@@ -306,7 +317,6 @@ async function generateMonument(options) {
       const adapter = new WechatAdapter();
       const data = await adapter.load(options.wechat);
       dataList.push(data);
-      filesToBurn.push(options.wechat);
       console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
     }
 
@@ -328,7 +338,6 @@ async function generateMonument(options) {
       const adapter = new QQAdapter();
       const data = await adapter.load(options.qq, { selfId: options.qqSelf });
       dataList.push(data);
-      filesToBurn.push(options.qq);
       console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
     }
 
@@ -337,7 +346,6 @@ async function generateMonument(options) {
       const adapter = new FeishuAdapter();
       const data = await adapter.load(options.feishu);
       dataList.push(data);
-      filesToBurn.push(options.feishu);
       console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
     }
 
@@ -369,30 +377,12 @@ async function generateMonument(options) {
   const unifiedData = merger.merge(dataList);
 
   // 增量模式：只保留 lastRun 之后的消息
-  // 状态文件放在仓库根，记录每次成功生成的时间；时间戳为 0 的消息无法判断新旧，一律保留
-  const stateFile = path.join(process.cwd(), '.ember-state.json');
-  let since = null;
-  if (options.since) {
-    const raw = String(options.since);
-    const asNum = Number(raw);
-    since = Number.isFinite(asNum) && raw.trim() !== '' && !raw.includes('-')
-      ? asNum
-      : Math.floor(new Date(raw).getTime() / 1000);
-    if (!Number.isFinite(since)) throw new Error(`--since 无法解析: ${raw}`);
-  } else if (options.incremental) {
-    try {
-      const st = JSON.parse(fs.readFileSync(stateFile, 'utf-8'));
-      if (st.lastRun) since = Math.floor(new Date(st.lastRun).getTime() / 1000);
-    } catch { /* 没有状态文件就从全量开始 */ }
-  }
-
-  if (since) {
+  // 时间戳为 0 的消息无法判断新旧，一律保留
+  if (since !== null) {
     const before = unifiedData.messages.length;
-    unifiedData.messages = unifiedData.messages.filter((m) => !m.timestamp || m.timestamp >= since);
+    merger.selectSince(unifiedData, since);
     const dropped = before - unifiedData.messages.length;
     console.log(`  增量: 保留 ${new Date(since * 1000).toLocaleString('zh-CN')} 之后的消息（丢弃 ${dropped} 条）`);
-    const ids = new Set(unifiedData.messages.map((m) => m.chatId));
-    unifiedData.contacts = (unifiedData.contacts || []).filter((c) => ids.has(c.id));
 
     if (unifiedData.messages.length === 0) {
       console.log('\n增量窗口内没有新消息，跳过本次生成。');
@@ -410,10 +400,6 @@ async function generateMonument(options) {
 
   // ========== 第3步：AI 分析 ==========
   console.log('\n【第3步】AI 分析');
-  const analyzer = new MonumentAnalyzer({
-    provider: options.provider,
-    apiKey: process.env.DEEPSEEK_API_KEY || process.env.ANTHROPIC_API_KEY
-  });
   const analysisResult = await analyzer.analyze(unifiedData);
   console.log(`  ✓ 纪念碑内容已生成`);
 
@@ -432,7 +418,7 @@ async function generateMonument(options) {
   // ========== 第5步：数据焚毁 ==========
   if (options.burn !== false) {
     console.log('\n【第5步】数据焚毁');
-    console.log('  正在执行 DoD 5220.22-M 三轮擦除...');
+    console.log('  仅处理本次运行创建的临时数据，保留输入文件。');
     const burner = new DataBurner();
     await burner.burn(filesToBurn);
 
@@ -456,7 +442,7 @@ async function generateMonument(options) {
   console.log(`║  纪念碑页面: ${path.basename(htmlPath).padEnd(24)} ║`);
   console.log(`║  结构数据:   ${path.basename(jsonPath).padEnd(24)} ║`);
   if (options.burn !== false) {
-    console.log('║  原始数据:   已焚毁                  ║');
+    console.log('║  临时数据:   请核对本次处理报告        ║');
   }
   console.log('╚══════════════════════════════════════╝');
   console.log(`\n打开 ${htmlPath} 查看你的纪念碑。`);
@@ -464,18 +450,21 @@ async function generateMonument(options) {
 
   // 记录本次成功生成的时间，供下次 --incremental 使用
   if (options.incremental) {
+    const pending = stateFile + '.' + process.pid + '.tmp';
     try {
       fs.writeFileSync(
-        path.join(process.cwd(), '.ember-state.json'),
+        pending,
         JSON.stringify({
-          lastRun: new Date().toISOString(),
+          lastRun: startedAt,
           messages: unifiedData.messages.length,
           contacts: unifiedData.contacts.length
         }, null, 2),
-        'utf-8'
+        { encoding: 'utf8', flag: 'wx', mode: 0o600 }
       );
+      fs.renameSync(pending, stateFile);
       console.log(`\n增量状态已更新: .ember-state.json`);
     } catch (e) {
+      process.exitCode = 1;
       console.warn(`\n增量状态写入失败: ${e.message}`);
     }
   }
@@ -503,7 +492,7 @@ async function burnData(options) {
     throw new Error('请指定要焚毁的目录 (--dir) 或文件 (--files)');
   }
 
-  console.log('正在执行 DoD 5220.22-M 三轮擦除...\n');
+  console.log('仅处理本次运行创建的临时数据，保留输入文件。\n');
 
   for (const target of targets) {
     if (fs.statSync(target).isDirectory()) {
@@ -681,7 +670,6 @@ async function exportData(options) {
   console.log(`\n生成纪念碑:`);
   console.log(`  node src/index.js generate --wechat ${outputFile} --no-burn`);
 
-  extractor.cleanTemp();
 }
 
 /**

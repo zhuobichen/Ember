@@ -93,11 +93,14 @@ export function updateMeta(data) {
   data.meta.totalMessages = data.messages.length;
   data.meta.platforms = [...new Set(data.messages.map(m => m.platform))];
 
-  if (data.messages.length > 0) {
-    const timestamps = data.messages.map(m => m.timestamp);
-    data.meta.timeRange.start = Math.min(...timestamps);
-    data.meta.timeRange.end = Math.max(...timestamps);
+  let start = Infinity;
+  let end = -Infinity;
+  for (const { timestamp } of data.messages) {
+    const time = Number(timestamp);
+    if (!Number.isFinite(time) || time <= 0) continue;
+    if (time < start) start = time;
+    if (time > end) end = time;
   }
-
+  data.meta.timeRange = start === Infinity ? { start: 0, end: 0 } : { start, end };
   return data;
 }

@@ -6,7 +6,7 @@
 
 <p align="center">
   从一个人的聊天记录中，AI 生成一座属于他的人生纪念碑<br>
-  然后把原始数据用火烧掉
+  保留输入文件，生成可离线阅读的纪念页
 </p>
 
 <p align="center">
@@ -23,7 +23,7 @@
 
 **余烬** 是一个数字时代的悼亡工具。
 
-它读取一个人的聊天记录（微信、QQ、飞书、QQ空间），用 AI 从中提炼出人生的轨迹、性格、关系网络，生成一篇叙事体的**人生纪念碑**，然后将原始数据多遍覆写并删除（best-effort，见下文「擦除能力的边界」），只留下纪念碑本身。
+它读取一个人的聊天记录（微信、QQ、飞书、QQ空间），用 AI 从中提炼出人生的轨迹、性格、关系网络，生成一篇叙事体的**人生纪念碑**，默认只清理本次运行创建的临时副本，保留你传入的文件。
 
 聊天记录是骨灰，AI 是雕塑师，纪念碑是最终留存物。
 
@@ -58,6 +58,10 @@ cd valley/server && npm install
 cd ../client && npm install
 ```
 
+### 离线回归测试
+
+`npm test` 使用内置测试运行器和临时样本，不调用模型，也不会启动生成与清理流程。安装 CLI 依赖后可运行 `node --test scripts/check-generate-safety.mjs`，用模拟清理器验证输入保留。
+
 ### 配置环境变量
 
 ```bash
@@ -67,9 +71,9 @@ cp .env.example .env
 编辑 `.env` 文件，填入你的 API Key：
 
 ```env
-# DeepSeek API（必需，用于 AI 分析）
+# 按需配置。DeepSeek 是默认提供商。
 DEEPSEEK_API_KEY=sk-your-key-here
-DEEPSEEK_BASE_URL=https://api.deepseek.com
+# 使用 --provider claude 时只读取 ANTHROPIC_API_KEY
 
 # 飞书 API（可选）
 FEISHU_APP_ID=cli_xxxx
@@ -134,7 +138,7 @@ node src/index.js generate --auto \
   --no-burn
 ```
 
-> 加 `--no-burn` 跳过数据焚毁（调试用）。不加则生成后自动焚毁原始数据。
+> `generate` 保留外部输入。`--no-burn` 还会保留临时副本，其中可能包含完整聊天记录。请妥善保管输出目录。
 
 ## 消息提取
 
@@ -347,8 +351,9 @@ ember generate [options]
 # 单独提取消息（不生成纪念碑）
 ember export [options]
 
-# 焚毁指定文件
-ember burn --dir ./output/temp
+# 首次试用请保留输入，使用生成结束时提示的专属 temp-… 目录核对结果。
+# 首次运行建议使用副本并核对输出目录。
+ember generate --celebrity su-shi --no-burn
 
 # 使用名人数据集
 ember generate --celebrity su-shi
@@ -376,7 +381,7 @@ ember generate --celebrity su-shi
 | `--weflow-cli <cmd>` | weflow-cli 可执行名/路径，默认 `weflow-cli` |
 | `--qzone-uin <qq>` | QQ空间 QQ 号 |
 | `--qzone-cookie <cookie>` | QQ空间 Cookie |
-| `--no-burn` | 不焚毁原始数据（调试用） |
+| `--no-burn` | 保留本次运行创建的临时数据 |
 | `--provider <name>` | AI 提供商: deepseek \| claude |
 | `--output <dir>` | 输出目录，默认 ./output |
 
@@ -476,9 +481,9 @@ node scripts/render.mjs data/analysis/analysis.json data/output
 
 ## 数据隐私
 
-- 所有消息提取在**本地完成**，不上传到任何服务器
-- AI 分析仅将匿名化后的文本发送给 DeepSeek/Claude API
-- 生成纪念碑后，原始数据会被多遍覆写并删除（默认 3 轮，DoD 5220.22-M 风格）
+- 读取现有文件在本地进行。在线采集会联系对应平台。
+- 配置对应密钥时，模型请求可包含统计、日期、发送者和抽样原文。要求模型隐去人名不等于发送前脱敏。仅在获得授权后处理敏感内容。未配置所选提供商密钥时，分析采用本地模拟，结果中 `meta.analysisMode` 为 `local-simulation`。
+- 兼容性变化：`generate` 不再自动删除 `--wechat`、`--qq`、`--feishu` 输入。成功后仅清理自建工作目录中的临时数据。独立的 `burn` 命令仍有破坏性。
 - 焚毁后生成**操作用于审计的报告**（记录了哪些文件、多少轮、是否报错）
 
 ### 擦除能力的边界（重要）
@@ -515,3 +520,9 @@ node scripts/render.mjs data/analysis/analysis.json data/output
 - [weflow-cli](https://github.com/nicepkg/weflow-cli) — 微信数据库解密参考
 - [DeepSeek](https://deepseek.com/) — AI 分析引擎
 - [Node.js](https://nodejs.org/) — 内置 `node:sqlite` 模块
+
+### 本地输出与增量统计
+
+同一输出目录请串行使用。生成器会先渲染 JSON 与 HTML，再暂存并依次替换两份结果。普通写入失败会尝试恢复上一对文件，断电或多个进程同时写入时不能保证两份文件同步。注意 `--no-burn` 控制本次任务临时文件的保留，离线纪念页不证明已删除原始数据。
+
+`--since` 以日期或秒级时间戳为起点。增量统计只使用筛选后留下的消息和对应平台的联系人。没有时间的消息会被保留，但不会把日期范围拉回 1970 年。成功后增量记录写入本次采集开始时间，避免遗漏分析期间的新消息。不同数据源请使用不同工作目录，以隔离当前目录中的增量记录。

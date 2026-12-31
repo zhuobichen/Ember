@@ -1,0 +1,37 @@
+import { mkdirSync, mkdtempSync, readFileSync, statSync } from 'node:fs';
+import { join } from 'node:path';
+
+// Existing output/temp can contain unrelated exports and previous --no-burn runs.
+export function createRunDirectory(output) {
+  mkdirSync(output, { recursive: true });
+  return mkdtempSync(join(output, 'temp-'));
+}
+
+export function readSince(file) {
+  let text;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (error) {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  }
+  const value = JSON.parse(text)?.lastRun;
+  if (typeof value !== 'string' || !Number.isFinite(Date.parse(value))) {
+    throw new Error('增量记录无效，请检查 .ember-state.json');
+  }
+  return Math.floor(Date.parse(value) / 1000);
+}
+
+export function checkOutputPaths(options) {
+  const targets = ['monument.json', 'monument.html'].map(name => join(options.output, name));
+  if (options.burn !== false) targets.push(join(options.output, 'burn-report.json'));
+  if (options.incremental) targets.push(join(process.cwd(), '.ember-state.json'));
+  const existing = targets.map(name => statSync(name, { throwIfNoEntry: false })).filter(Boolean);
+  for (const key of ['wechat', 'qq', 'feishu', 'tiebaFile', 'zhihuFile', 'wxDb']) {
+    if (!options[key]) continue;
+    const source = statSync(options[key], { throwIfNoEntry: false });
+    if (source && existing.some(out => out.dev === source.dev && out.ino === source.ino)) {
+      throw new Error('输入与输出文件重叠，请使用其他输出目录。');
+    }
+  }
+}

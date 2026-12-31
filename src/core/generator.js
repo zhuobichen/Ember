@@ -17,15 +17,46 @@ export class MonumentGenerator {
    * @returns {Object} { jsonPath, htmlPath }
    */
   generate(analysisResult, outputDir = './output') {
-    // 生成 monument.json
     const jsonPath = path.join(outputDir, 'monument.json');
-    fs.writeFileSync(jsonPath, JSON.stringify(analysisResult, null, 2), 'utf-8');
-
-    // 生成 monument.html
     const htmlPath = path.join(outputDir, 'monument.html');
-    const html = this._renderHTML(analysisResult);
-    fs.writeFileSync(htmlPath, html, 'utf-8');
-
+    // Finish both renders before touching either copy of the previous result.
+    const contents = [JSON.stringify(analysisResult, null, 2), this._renderHTML(analysisResult)];
+    const targets = [jsonPath, htmlPath];
+    for (const target of targets) {
+      const current = fs.lstatSync(target, { throwIfNoEntry: false });
+      if (current && !current.isFile()) throw new Error('输出位置不是普通文件，请换用空目录');
+    }
+    const staging = fs.mkdtempSync(path.join(outputDir, '.ember-stage-'));
+    const backups = [];
+    let published = 0;
+    let keepBackups = false;
+    try {
+      contents.forEach((text, i) => fs.writeFileSync(path.join(staging, i + '.new'), text, { mode: 0o600 }));
+      for (const [i, target] of targets.entries()) {
+        if (fs.existsSync(target)) {
+          const backup = path.join(staging, i + '.old');
+          fs.copyFileSync(target, backup);
+          backups[i] = backup;
+        }
+      }
+      for (const [i, target] of targets.entries()) {
+        fs.renameSync(path.join(staging, i + '.new'), target);
+        published++;
+      }
+    } catch (error) {
+      try {
+        for (let i = published - 1; i >= 0; i--) {
+          if (backups[i]) fs.renameSync(backups[i], targets[i]);
+          else fs.unlinkSync(targets[i]);
+        }
+      } catch (rollback) {
+        keepBackups = true;
+        throw new AggregateError([error, rollback], '输出恢复失败，备份保留在 ' + staging);
+      }
+      throw error;
+    } finally {
+      if (!keepBackups) fs.rmSync(staging, { recursive: true, force: true });
+    }
     return { jsonPath, htmlPath };
   }
 
@@ -37,7 +68,7 @@ export class MonumentGenerator {
 
     const yearBlocks = (trajectory || []).map(t => `
       <div class="year-block">
-        <div class="year-label">${t.year}</div>
+        <div class="year-label">${this._escapeHtml(t.year)}</div>
         <div class="year-content">${this._escapeHtml(t.summary)}</div>
       </div>
     `).join('');
@@ -52,7 +83,7 @@ export class MonumentGenerator {
 
     const keywordBlocks = (keywords || []).map(k => `
       <div class="kw-year">
-        <div class="kw-year-label">${k.year}</div>
+        <div class="kw-year-label">${this._escapeHtml(k.year)}</div>
         <div class="kw-tags">${(k.words || []).map(w => `<span class="kw-tag">${this._escapeHtml(w)}</span>`).join('')}</div>
       </div>
     `).join('');
@@ -169,7 +200,7 @@ body::before {
     <h1 class="hero-title">一个人的纪念碑</h1>
     <div class="hero-subtitle">A Person's Monument</div>
     <div class="hero-meta">
-      ${startDate} &mdash; ${endDate} | ${stats?.totalMessages || 0} 条消息 | ${(meta?.platforms || []).join(' / ')}
+      ${startDate} &mdash; ${endDate} | ${this._escapeHtml(stats?.totalMessages || 0)} 条消息 | ${this._escapeHtml((meta?.platforms || []).join(' / '))}
     </div>
   </div>
 
@@ -200,15 +231,15 @@ body::before {
     <div class="section-title">数据印记</div>
     <div class="stats-grid">
       <div class="stat-card">
-        <div class="stat-num">${stats?.totalMessages || 0}</div>
+        <div class="stat-num">${this._escapeHtml(stats?.totalMessages || 0)}</div>
         <div class="stat-label">总消息数</div>
       </div>
       <div class="stat-card">
-        <div class="stat-num">${stats?.totalContacts || 0}</div>
+        <div class="stat-num">${this._escapeHtml(stats?.totalContacts || 0)}</div>
         <div class="stat-label">联系人数</div>
       </div>
       <div class="stat-card">
-        <div class="stat-num">${stats?.avgMessagesPerDay || 0}</div>
+        <div class="stat-num">${this._escapeHtml(stats?.avgMessagesPerDay || 0)}</div>
         <div class="stat-label">日均消息</div>
       </div>
       <div class="stat-card">
@@ -222,7 +253,7 @@ body::before {
     <div class="footer-quote">"人永远都值得被记得和记住。"</div>
     <div class="footer-info">
       一个人的纪念碑 &middot; 生成于 ${new Date().toLocaleString('zh-CN')}<br>
-      原始数据已焚毁 &middot; 仅此留存
+      本页为离线副本，原始文件处理情况请核对本次运行记录
     </div>
   </div>
 
@@ -235,7 +266,7 @@ body::before {
    * HTML 转义
    */
   _escapeHtml(text) {
-    if (!text) return '';
+    if (text == null) return '';
     const map = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#039;' };
     return String(text).replace(/[&<>"']/g, m => map[m]);
   }

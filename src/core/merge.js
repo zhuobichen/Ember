@@ -21,10 +21,10 @@ export class DataMerger {
 
     for (const data of dataList) {
       // 合并消息
-      result.messages.push(...data.messages);
+      for (const message of data.messages) result.messages.push(message);
 
       // 合并联系人
-      result.contacts.push(...data.contacts);
+      for (const contact of data.contacts) result.contacts.push(contact);
     }
 
     // 去重（基于平台+消息ID）
@@ -42,6 +42,21 @@ export class DataMerger {
     return result;
   }
 
+  selectSince(data, since) {
+    data.messages = data.messages.filter(m => !m.timestamp || m.timestamp >= since);
+    const key = (platform, id) => JSON.stringify([platform, String(id)]);
+    const counts = new Map();
+    for (const m of data.messages) {
+      const id = key(m.platform, m.chatId);
+      counts.set(id, (counts.get(id) || 0) + 1);
+    }
+    data.contacts = data.contacts.flatMap(c => {
+      const count = counts.get(key(c.platform, c.chatId || c.id));
+      return count ? [{ ...c, msgCount: count }] : [];
+    });
+    return updateMeta(data);
+  }
+
   /**
    * 消息去重
    *
@@ -56,7 +71,8 @@ export class DataMerger {
   _deduplicate(messages) {
     const seen = new Set();
     return messages.filter(msg => {
-      const key = `${msg.platform}:${msg.chatId || ''}:${msg.messageId}:${msg.timestamp}:${msg.sender}`;
+      if (msg.messageId == null || msg.messageId === '') return true;
+      const key = JSON.stringify([msg.platform, msg.chatId ?? '', String(msg.messageId), msg.timestamp, msg.sender]);
       if (seen.has(key)) return false;
       seen.add(key);
       return true;

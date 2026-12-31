@@ -14,9 +14,17 @@ import { DataMerger } from './merge.js';
 
 export class MonumentAnalyzer {
   constructor(options = {}) {
-    this.apiProvider = options.provider || 'deepseek'; // deepseek | claude
-    this.apiKey = options.apiKey || process.env.DEEPSEEK_API_KEY || process.env.ANTHROPIC_API_KEY;
-    this.apiUrl = options.apiUrl || this._getApiUrl();
+    this.apiProvider = options.provider ?? 'deepseek';
+    if (!['deepseek', 'claude'].includes(this.apiProvider)) {
+      throw new Error('Unsupported provider. Choose deepseek or claude.');
+    }
+    const endpoint = this._getApiUrl();
+    this.apiUrl = options.apiUrl || endpoint;
+    if (this.apiUrl !== endpoint && !options.apiKey?.trim()) {
+      throw new Error('Custom endpoints require an explicit apiKey.');
+    }
+    const keyName = this.apiProvider === 'claude' ? 'ANTHROPIC_API_KEY' : 'DEEPSEEK_API_KEY';
+    this.apiKey = (options.apiKey ?? process.env[keyName] ?? '').trim();
     this.model = options.model || this._getDefaultModel();
     this.merger = new DataMerger();
   }
@@ -65,6 +73,7 @@ export class MonumentAnalyzer {
     return {
       meta: {
         generatedAt: new Date().toISOString(),
+        analysisMode: this.apiKey ? this.apiProvider : 'local-simulation',
         platforms: data.meta.platforms,
         totalMessages: stats.totalMessages,
         timeRange: data.meta.timeRange
@@ -203,6 +212,8 @@ ${this._formatYearlySamples(yearlySamples)}`;
   async _callDeepSeek(prompt) {
     const response = await fetch(this.apiUrl, {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(120000),
       headers: {
         'Content-Type': 'application/json',
         'Authorization': `Bearer ${this.apiKey}`
@@ -216,15 +227,12 @@ ${this._formatYearlySamples(yearlySamples)}`;
     });
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`DeepSeek API 错误: ${response.status} ${response.statusText}${errText ? ' - ' + errText.substring(0, 200) : ''}`);
+      throw new Error('DeepSeek API HTTP ' + response.status);
     }
-
-    const data = await response.json();
-    if (!data.choices || !data.choices[0] || !data.choices[0].message) {
-      throw new Error('DeepSeek API 返回异常结构: ' + JSON.stringify(data).substring(0, 200));
-    }
-    return data.choices[0].message.content;
+    const data = await response.json().catch(() => null);
+    const text = data?.choices?.[0]?.message?.content;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('DeepSeek 返回的正文为空或格式无效');
+    return text;
   }
 
   /**
@@ -233,6 +241,8 @@ ${this._formatYearlySamples(yearlySamples)}`;
   async _callClaude(prompt) {
     const response = await fetch(this.apiUrl, {
       method: 'POST',
+      redirect: 'error',
+      signal: AbortSignal.timeout(120000),
       headers: {
         'Content-Type': 'application/json',
         'x-api-key': this.apiKey,
@@ -246,15 +256,12 @@ ${this._formatYearlySamples(yearlySamples)}`;
     });
 
     if (!response.ok) {
-      const errText = await response.text().catch(() => '');
-      throw new Error(`Claude API 错误: ${response.status} ${response.statusText}${errText ? ' - ' + errText.substring(0, 200) : ''}`);
+      throw new Error('Claude API HTTP ' + response.status);
     }
-
-    const data = await response.json();
-    if (!data.content || !data.content[0] || !data.content[0].text) {
-      throw new Error('Claude API 返回异常结构: ' + JSON.stringify(data).substring(0, 200));
-    }
-    return data.content[0].text;
+    const data = await response.json().catch(() => null);
+    const text = data?.content?.[0]?.text;
+    if (typeof text !== 'string' || !text.trim()) throw new Error('Claude 返回的正文为空或格式无效');
+    return text;
   }
 
   /**
@@ -266,17 +273,15 @@ ${this._formatYearlySamples(yearlySamples)}`;
       const jsonMatch = text.match(/```json\s*([\s\S]*?)```/) ||
                         text.match(/\{[\s\S]*\}/);
       const jsonStr = jsonMatch ? (jsonMatch[1] || jsonMatch[0]) : text;
-      return JSON.parse(jsonStr);
+      const data = JSON.parse(jsonStr);
+      const fields = ['trajectory', 'relationships', 'keywords'];
+      if (!fields.some(name => Array.isArray(data?.[name])) ||
+          fields.some(name => data?.[name] !== undefined && !Array.isArray(data[name]))) {
+        throw new Error('Invalid profile');
+      }
+      return data;
     } catch {
-      console.warn('[AI] JSON 解析失败，返回空结构');
-      return {
-        personality: [],
-        trajectory: [],
-        relationships: [],
-        keywords: [],
-        lifeThemes: [],
-        communicationStyle: ''
-      };
+      throw new Error('画像格式无效，停止生成并保留输入。');
     }
   }
 

@@ -22,7 +22,7 @@
     "valley:server": "node valley/server/index.js",
     "valley:client": "cd valley/client && npm run dev",
     "valley:build": "cd valley/client && npm run build",
-    "test": "node src/index.js generate --celebrity su-shi --no-burn"
+    "test": "node --test tests/*.test.js"
   },
   "dependencies": {
     "commander": "^12.0.0",
