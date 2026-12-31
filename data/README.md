@@ -35,7 +35,7 @@ node scripts\render.mjs data\analysis\analysis.json data\output
 
 ## 为什么不用 generate 一步到位
 
-`generate` 缺 `DEEPSEEK_API_KEY` 时会产出**模拟结果**（假数据）。分三步走可以：
+`generate` 缺 API Key 时会产出**模拟结果**（假数据）：默认 provider 读 `DEEPSEEK_API_KEY`，`--provider claude` 只读 `ANTHROPIC_API_KEY`。分三步走可以：
 
 - 采集和渲染都不需要 Key；
 - 分析这一步人可以按真实统计数据来写（见 `scripts/render.mjs` 头部的字段说明）；

@@ -60,7 +60,9 @@ cd ../client && npm install
 
 ### 离线回归测试
 
-`npm test` 使用内置测试运行器和临时样本，不调用模型，也不会启动生成与清理流程。安装 CLI 依赖后可运行 `node --test scripts/check-generate-safety.mjs`，用模拟清理器验证输入保留。
+`npm test` 一条命令跑两类测试：`tests/*.test.js`（内置测试运行器 + 临时样本，不调用模型）和
+`scripts/check-generate-safety.mjs`（用模拟清理器真跑一遍 `generate`，验证输入保留、临时目录只清理自建的那一个）。
+后者会 import 真实的 CLI 入口，所以要**先安装 CLI 依赖**（`npm install`）再跑 `npm test`；CI 里已按这个顺序执行。
 
 ### 配置环境变量
 
@@ -441,7 +443,8 @@ Ember/
 
 ## 离线流程（无需任何 API Key）
 
-`generate` 在缺少 `DEEPSEEK_API_KEY` 时会产出**模拟分析**——能跑通，但不是真实内容。
+`generate` 在缺少 API Key 时会产出**模拟分析**——能跑通，但不是真实内容。
+Key 变量按 `--provider` 分开读：默认 `deepseek` 看 `DEEPSEEK_API_KEY`，`--provider claude` 只认 `ANTHROPIC_API_KEY`（两者不通用）。
 想在没有 Key 的情况下出真东西，走这条三步离线链：
 
 ```bash

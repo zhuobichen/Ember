@@ -14,9 +14,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Verify scratch data isolation
-        run: node --test tests/*.test.js
+      # tests/*.test.js 只用内置模块；scripts/check-generate-safety.mjs 会 import 真实
+      # 的 CLI 入口，需要 commander/dotenv，所以先装依赖再跑 `npm test`。
       - run: npm install
+      - name: Verify scratch data isolation
+        run: npm test
       - name: Syntax check src and valley/server
         run: |
           set -e

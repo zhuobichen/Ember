@@ -24,7 +24,7 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 import { WechatAdapter } from './adapters/wechat-adapter.js';
 import { QQAdapter } from './adapters/qq-adapter.js';
 import { FeishuAdapter } from './adapters/feishu-adapter.js';
-import { checkOutputPaths, createRunDirectory, readSince } from './core/run-directory.js';
+import { checkOutputPaths, createRunDirectory, discardRunDirectory, readSince } from './core/run-directory.js';
 import { DataMerger } from './core/merge.js';
 import { MonumentAnalyzer } from './core/analyzer.js';
 import { MonumentGenerator } from './core/generator.js';
@@ -196,276 +196,295 @@ async function generateMonument(options) {
   }
 
   const tempDir = createRunDirectory(options.output);
-  const filesToBurn = [];
-  console.log('【第1步】数据采集');
-  const dataList = [];
+  // 本次运行自建的临时目录：默认在函数结束时清理，只有成功交给焚毁器
+  // 或 --no-burn 明确要求保留时才留下它。
+  let runDirHandedOff = false;
+  try {
+    const filesToBurn = [];
+    console.log('【第1步】数据采集');
+    const dataList = [];
 
-  if (options.celebrity) {
-    console.log('  加载名人数据集...');
-    const celebData = getCelebrityData(options.celebrity);
-    if (!celebData) {
-      throw new Error(`未找到名人数据集: ${options.celebrity}`);
-    }
-    dataList.push(celebData);
-    console.log(`    ✓ ${celebData.messages.length} 条消息, ${celebData.contacts.length} 个联系人`);
-    console.log(`    ✓ 时间跨度: ${new Date(celebData.meta.timeRange.start * 1000).getFullYear()} - ${new Date(celebData.meta.timeRange.end * 1000).getFullYear()}`);
-  } else if (options.testData) {
-    console.log('  使用测试模拟数据...');
-    const testData = loadTestData();
-    dataList.push(testData);
-  } else if (options.auto || options.autoWechat || options.autoFeishu || options.autoQq || options.autoQqzone
-             || options.tiebaTid || options.tiebaKw || options.tiebaFile
-             || options.zhihuQid || options.zhihuFile
-             || options.biliHistory || options.biliFav || options.biliPopular || options.biliSearch || options.biliWatchtime) {
-    // 统一消息提取器
-    console.log('  使用统一消息提取器...');
-    const extractor = new MessageExtractor();
+    if (options.celebrity) {
+      console.log('  加载名人数据集...');
+      const celebData = getCelebrityData(options.celebrity);
+      if (!celebData) {
+        throw new Error(`未找到名人数据集: ${options.celebrity}`);
+      }
+      dataList.push(celebData);
+      console.log(`    ✓ ${celebData.messages.length} 条消息, ${celebData.contacts.length} 个联系人`);
+      console.log(`    ✓ 时间跨度: ${new Date(celebData.meta.timeRange.start * 1000).getFullYear()} - ${new Date(celebData.meta.timeRange.end * 1000).getFullYear()}`);
+    } else if (options.testData) {
+      console.log('  使用测试模拟数据...');
+      const testData = loadTestData();
+      dataList.push(testData);
+    } else if (options.auto || options.autoWechat || options.autoFeishu || options.autoQq || options.autoQqzone
+               || options.tiebaTid || options.tiebaKw || options.tiebaFile
+               || options.zhihuQid || options.zhihuFile
+               || options.biliHistory || options.biliFav || options.biliPopular || options.biliSearch || options.biliWatchtime) {
+      // 统一消息提取器
+      console.log('  使用统一消息提取器...');
+      const extractor = new MessageExtractor();
 
-    const config = {};
+      const config = {};
 
-    if (options.auto || options.autoWechat) {
-      config.wechat = {};
-      if (options.wechat) {
-        config.wechat.file = options.wechat;
-      } else if (options.wxDb) {
-        config.wechat.dbPath = options.wxDb;
-        config.wechat.keyHex = options.wxKey;
-        config.wechat.wxid = options.wxId;
-        config.wechat.is4x = options.wx4x || false;
-        config.wechat.talker = options.wxTalker;
+      if (options.auto || options.autoWechat) {
+        config.wechat = {};
+        if (options.wechat) {
+          config.wechat.file = options.wechat;
+        } else if (options.wxDb) {
+          config.wechat.dbPath = options.wxDb;
+          config.wechat.keyHex = options.wxKey;
+          config.wechat.wxid = options.wxId;
+          config.wechat.is4x = options.wx4x || false;
+          config.wechat.talker = options.wxTalker;
+        }
+      }
+
+      if (options.auto || options.autoFeishu) {
+        config.feishu = {
+          appId: process.env.FEISHU_APP_ID,
+          appSecret: process.env.FEISHU_APP_SECRET,
+          chatId: options.feishuChat,
+          startTime: options.feishuStart,
+          endTime: options.feishuEnd
+        };
+        if (options.feishu) config.feishu.file = options.feishu;
+      }
+
+      if (options.auto || options.autoQq) {
+        config.qq = {
+          baseUrl: options.qqUrl || 'http://localhost:5700',
+          groupId: options.qqGroup ? parseInt(options.qqGroup) : undefined,
+          userId: options.qqUser ? parseInt(options.qqUser) : undefined
+        };
+        if (options.qq) config.qq.file = options.qq;
+      }
+
+      if (options.auto || options.autoQqzone) {
+        config.qqzone = {
+          uin: options.qzoneUin,
+          cookie: options.qzoneCookie
+        };
+      }
+
+      // 贴吧 / 知乎：走 zhaowen-skill 里的脚本（浏览器取页面 + 离线解析），不经过本进程的 cookie
+      if (options.tiebaTid || options.tiebaKw || options.tiebaFile) {
+        config.tieba = {
+          tid: options.tiebaTid,
+          kw: options.tiebaKw,
+          file: options.tiebaFile,
+          pages: options.tiebaPages ? parseInt(options.tiebaPages) : undefined
+        };
+      }
+
+      if (options.biliHistory || options.biliFav || options.biliPopular || options.biliSearch || options.biliWatchtime) {
+        config.bilibili = {
+          kind: options.biliHistory ? 'history'
+            : options.biliFav ? 'favorites'
+            : options.biliPopular ? 'popular'
+            : options.biliSearch ? 'search'
+            : 'watchtime',
+          kw: options.biliSearch,
+          limit: options.biliLimit ? parseInt(options.biliLimit) : undefined
+        };
+      }
+
+      if (options.zhihuQid || options.zhihuFile) {
+        config.zhihu = {
+          qid: options.zhihuQid,
+          file: options.zhihuFile
+        };
+      }
+
+      const autoData = await extractor.extractAll(config);
+      if (autoData) {
+        dataList.push(autoData);
+        // 保存提取的原始数据到临时文件（用于焚毁）
+        const autoTempFile = path.join(tempDir, `auto-extract-${Date.now()}.json`);
+        fs.writeFileSync(autoTempFile, JSON.stringify(autoData, null, 2), 'utf-8');
+        filesToBurn.push(autoTempFile);
+      }
+    } else {
+      if (options.wechatExport) {
+        console.log('  通过 weflow-cli 导出微信数据...');
+        const adapter = new WechatAdapter();
+        const data = await adapter.export({
+          talker: options.wxTalker,
+          limit: options.wechatLimit,
+          cli: options.weflowCli,
+          outputDir: tempDir
+        });
+        dataList.push(data);
+        console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
+      } else if (options.wechat) {
+        console.log('  加载微信数据...');
+        const adapter = new WechatAdapter();
+        const data = await adapter.load(options.wechat);
+        dataList.push(data);
+        console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
+      }
+
+      if (options.qqExport) {
+        console.log('  通过 qce 导出 QQ 数据...');
+        const adapter = new QQAdapter();
+        const data = await adapter.export({
+          target: options.qqTarget,
+          account: options.qqAccount,
+          selfId: options.qqSelf,
+          limit: options.qqLimit,
+          cli: options.qqCli,
+          outputDir: tempDir
+        });
+        dataList.push(data);
+        console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
+      } else if (options.qq) {
+        console.log('  加载 QQ 数据...');
+        const adapter = new QQAdapter();
+        const data = await adapter.load(options.qq, { selfId: options.qqSelf });
+        dataList.push(data);
+        console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
+      }
+
+      if (options.feishu) {
+        console.log('  加载飞书数据...');
+        const adapter = new FeishuAdapter();
+        const data = await adapter.load(options.feishu);
+        dataList.push(data);
+        console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
+      }
+
+      if (options.feishuExport) {
+        console.log('  通过 lark-cli 导出飞书数据...');
+        const adapter = new FeishuAdapter();
+        const feishuTempFile = path.join(tempDir, `feishu-export-${Date.now()}.json`);
+        const data = await adapter.export({
+          startTime: options.feishuStart,
+          endTime: options.feishuEnd,
+          chatId: options.feishuChat,
+          outputDir: tempDir
+        });
+        // 保存导出结果到临时文件（用于焚毁）
+        fs.writeFileSync(feishuTempFile, JSON.stringify(data, null, 2), 'utf-8');
+        filesToBurn.push(feishuTempFile);
+        dataList.push(data);
+        console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
+      }
+
+      if (dataList.length === 0) {
+        throw new Error('未提供任何数据源，请使用 --wechat / --qq / --feishu / --feishu-export 或 --test-data');
       }
     }
 
-    if (options.auto || options.autoFeishu) {
-      config.feishu = {
-        appId: process.env.FEISHU_APP_ID,
-        appSecret: process.env.FEISHU_APP_SECRET,
-        chatId: options.feishuChat,
-        startTime: options.feishuStart,
-        endTime: options.feishuEnd
-      };
-      if (options.feishu) config.feishu.file = options.feishu;
+    // ========== 第2步：数据合并 ==========
+    console.log('\n【第2步】数据合并');
+    const merger = new DataMerger();
+    const unifiedData = merger.merge(dataList);
+
+    // 增量模式：只保留 lastRun 之后的消息
+    // 时间戳为 0 的消息无法判断新旧，一律保留
+    if (since !== null) {
+      const before = unifiedData.messages.length;
+      merger.selectSince(unifiedData, since);
+      const dropped = before - unifiedData.messages.length;
+      console.log(`  增量: 保留 ${new Date(since * 1000).toLocaleString('zh-CN')} 之后的消息（丢弃 ${dropped} 条）`);
+
+      if (unifiedData.messages.length === 0) {
+        console.log('\n增量窗口内没有新消息，跳过本次生成。');
+        console.log('要看全量就去掉 --incremental；只想指定起点就用 --since <日期>。');
+        return;
+      }
     }
 
-    if (options.auto || options.autoQq) {
-      config.qq = {
-        baseUrl: options.qqUrl || 'http://localhost:5700',
-        groupId: options.qqGroup ? parseInt(options.qqGroup) : undefined,
-        userId: options.qqUser ? parseInt(options.qqUser) : undefined
-      };
-      if (options.qq) config.qq.file = options.qq;
+    console.log(`  合并后: ${unifiedData.messages.length} 条消息, ${unifiedData.contacts.length} 个联系人`);
+
+    // 保存合并后的数据到临时文件
+    const unifiedPath = path.join(tempDir, 'unified-data.json');
+    fs.writeFileSync(unifiedPath, JSON.stringify(unifiedData, null, 2), 'utf-8');
+    filesToBurn.push(unifiedPath);
+
+    // ========== 第3步：AI 分析 ==========
+    console.log('\n【第3步】AI 分析');
+    const analysisResult = await analyzer.analyze(unifiedData);
+    console.log(`  ✓ 纪念碑内容已生成`);
+
+    // 保存分析结果到临时文件
+    const analysisPath = path.join(tempDir, 'analysis-result.json');
+    fs.writeFileSync(analysisPath, JSON.stringify(analysisResult, null, 2), 'utf-8');
+    filesToBurn.push(analysisPath);
+
+    // ========== 第4步：生成纪念碑 ==========
+    console.log('\n【第4步】生成纪念碑');
+    const generator = new MonumentGenerator();
+    const { jsonPath, htmlPath } = generator.generate(analysisResult, options.output);
+    console.log(`  ✓ JSON: ${jsonPath}`);
+    console.log(`  ✓ HTML: ${htmlPath}`);
+
+    // ========== 第5步：数据焚毁 ==========
+    if (options.burn !== false) {
+      console.log('\n【第5步】数据焚毁');
+      console.log('  仅处理本次运行创建的临时数据，保留输入文件。');
+      const burner = new DataBurner();
+      await burner.burn(filesToBurn);
+
+      // 焚毁临时目录
+      if (fs.existsSync(tempDir)) {
+        await burner.burnDirectory(tempDir);
+      }
+      // 临时目录已交给焚毁器处理，别再走 finally 里的兜底清理
+      runDirHandedOff = true;
+
+      const { reportPath } = burner.saveReport(options.output);
+      burner.printSummary();
+      console.log(`  销毁报告: ${reportPath}`);
+    } else {
+      console.log('\n【第5步】跳过焚毁（--no-burn）');
+      console.log(`  ⚠ 临时数据保留在: ${tempDir}`);
+      // --no-burn 明确要求保留本次临时数据，finally 不得删除它
+      runDirHandedOff = true;
     }
 
-    if (options.auto || options.autoQqzone) {
-      config.qqzone = {
-        uin: options.qzoneUin,
-        cookie: options.qzoneCookie
-      };
+    // ========== 完成 ==========
+    console.log('\n╔══════════════════════════════════════╗');
+    console.log('║          纪念碑生成完成              ║');
+    console.log('╠══════════════════════════════════════╣');
+    console.log(`║  纪念碑页面: ${path.basename(htmlPath).padEnd(24)} ║`);
+    console.log(`║  结构数据:   ${path.basename(jsonPath).padEnd(24)} ║`);
+    if (options.burn !== false) {
+      console.log('║  临时数据:   请核对本次处理报告        ║');
     }
+    console.log('╚══════════════════════════════════════╝');
+    console.log(`\n打开 ${htmlPath} 查看你的纪念碑。`);
+    console.log('可将 monument.json 上传到纪念碑谷平台。');
 
-    // 贴吧 / 知乎：走 zhaowen-skill 里的脚本（浏览器取页面 + 离线解析），不经过本进程的 cookie
-    if (options.tiebaTid || options.tiebaKw || options.tiebaFile) {
-      config.tieba = {
-        tid: options.tiebaTid,
-        kw: options.tiebaKw,
-        file: options.tiebaFile,
-        pages: options.tiebaPages ? parseInt(options.tiebaPages) : undefined
-      };
+    // 记录本次成功生成的时间，供下次 --incremental 使用
+    if (options.incremental) {
+      const pending = stateFile + '.' + process.pid + '.tmp';
+      try {
+        fs.writeFileSync(
+          pending,
+          JSON.stringify({
+            lastRun: startedAt,
+            messages: unifiedData.messages.length,
+            contacts: unifiedData.contacts.length
+          }, null, 2),
+          { encoding: 'utf8', flag: 'wx', mode: 0o600 }
+        );
+        fs.renameSync(pending, stateFile);
+        console.log(`\n增量状态已更新: .ember-state.json`);
+      } catch (e) {
+        process.exitCode = 1;
+        console.warn(`\n增量状态写入失败: ${e.message}`);
+      }
     }
-
-    if (options.biliHistory || options.biliFav || options.biliPopular || options.biliSearch || options.biliWatchtime) {
-      config.bilibili = {
-        kind: options.biliHistory ? 'history'
-          : options.biliFav ? 'favorites'
-          : options.biliPopular ? 'popular'
-          : options.biliSearch ? 'search'
-          : 'watchtime',
-        kw: options.biliSearch,
-        limit: options.biliLimit ? parseInt(options.biliLimit) : undefined
-      };
-    }
-
-    if (options.zhihuQid || options.zhihuFile) {
-      config.zhihu = {
-        qid: options.zhihuQid,
-        file: options.zhihuFile
-      };
-    }
-
-    const autoData = await extractor.extractAll(config);
-    if (autoData) {
-      dataList.push(autoData);
-      // 保存提取的原始数据到临时文件（用于焚毁）
-      const autoTempFile = path.join(tempDir, `auto-extract-${Date.now()}.json`);
-      fs.writeFileSync(autoTempFile, JSON.stringify(autoData, null, 2), 'utf-8');
-      filesToBurn.push(autoTempFile);
-    }
-  } else {
-    if (options.wechatExport) {
-      console.log('  通过 weflow-cli 导出微信数据...');
-      const adapter = new WechatAdapter();
-      const data = await adapter.export({
-        talker: options.wxTalker,
-        limit: options.wechatLimit,
-        cli: options.weflowCli,
-        outputDir: tempDir
-      });
-      dataList.push(data);
-      console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
-    } else if (options.wechat) {
-      console.log('  加载微信数据...');
-      const adapter = new WechatAdapter();
-      const data = await adapter.load(options.wechat);
-      dataList.push(data);
-      console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
-    }
-
-    if (options.qqExport) {
-      console.log('  通过 qce 导出 QQ 数据...');
-      const adapter = new QQAdapter();
-      const data = await adapter.export({
-        target: options.qqTarget,
-        account: options.qqAccount,
-        selfId: options.qqSelf,
-        limit: options.qqLimit,
-        cli: options.qqCli,
-        outputDir: tempDir
-      });
-      dataList.push(data);
-      console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
-    } else if (options.qq) {
-      console.log('  加载 QQ 数据...');
-      const adapter = new QQAdapter();
-      const data = await adapter.load(options.qq, { selfId: options.qqSelf });
-      dataList.push(data);
-      console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
-    }
-
-    if (options.feishu) {
-      console.log('  加载飞书数据...');
-      const adapter = new FeishuAdapter();
-      const data = await adapter.load(options.feishu);
-      dataList.push(data);
-      console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
-    }
-
-    if (options.feishuExport) {
-      console.log('  通过 lark-cli 导出飞书数据...');
-      const adapter = new FeishuAdapter();
-      const feishuTempFile = path.join(tempDir, `feishu-export-${Date.now()}.json`);
-      const data = await adapter.export({
-        startTime: options.feishuStart,
-        endTime: options.feishuEnd,
-        chatId: options.feishuChat,
-        outputDir: tempDir
-      });
-      // 保存导出结果到临时文件（用于焚毁）
-      fs.writeFileSync(feishuTempFile, JSON.stringify(data, null, 2), 'utf-8');
-      filesToBurn.push(feishuTempFile);
-      dataList.push(data);
-      console.log(`    ✓ ${data.messages.length} 条消息, ${data.contacts.length} 个联系人`);
-    }
-
-    if (dataList.length === 0) {
-      throw new Error('未提供任何数据源，请使用 --wechat / --qq / --feishu / --feishu-export 或 --test-data');
-    }
-  }
-
-  // ========== 第2步：数据合并 ==========
-  console.log('\n【第2步】数据合并');
-  const merger = new DataMerger();
-  const unifiedData = merger.merge(dataList);
-
-  // 增量模式：只保留 lastRun 之后的消息
-  // 时间戳为 0 的消息无法判断新旧，一律保留
-  if (since !== null) {
-    const before = unifiedData.messages.length;
-    merger.selectSince(unifiedData, since);
-    const dropped = before - unifiedData.messages.length;
-    console.log(`  增量: 保留 ${new Date(since * 1000).toLocaleString('zh-CN')} 之后的消息（丢弃 ${dropped} 条）`);
-
-    if (unifiedData.messages.length === 0) {
-      console.log('\n增量窗口内没有新消息，跳过本次生成。');
-      console.log('要看全量就去掉 --incremental；只想指定起点就用 --since <日期>。');
-      return;
-    }
-  }
-
-  console.log(`  合并后: ${unifiedData.messages.length} 条消息, ${unifiedData.contacts.length} 个联系人`);
-
-  // 保存合并后的数据到临时文件
-  const unifiedPath = path.join(tempDir, 'unified-data.json');
-  fs.writeFileSync(unifiedPath, JSON.stringify(unifiedData, null, 2), 'utf-8');
-  filesToBurn.push(unifiedPath);
-
-  // ========== 第3步：AI 分析 ==========
-  console.log('\n【第3步】AI 分析');
-  const analysisResult = await analyzer.analyze(unifiedData);
-  console.log(`  ✓ 纪念碑内容已生成`);
-
-  // 保存分析结果到临时文件
-  const analysisPath = path.join(tempDir, 'analysis-result.json');
-  fs.writeFileSync(analysisPath, JSON.stringify(analysisResult, null, 2), 'utf-8');
-  filesToBurn.push(analysisPath);
-
-  // ========== 第4步：生成纪念碑 ==========
-  console.log('\n【第4步】生成纪念碑');
-  const generator = new MonumentGenerator();
-  const { jsonPath, htmlPath } = generator.generate(analysisResult, options.output);
-  console.log(`  ✓ JSON: ${jsonPath}`);
-  console.log(`  ✓ HTML: ${htmlPath}`);
-
-  // ========== 第5步：数据焚毁 ==========
-  if (options.burn !== false) {
-    console.log('\n【第5步】数据焚毁');
-    console.log('  仅处理本次运行创建的临时数据，保留输入文件。');
-    const burner = new DataBurner();
-    await burner.burn(filesToBurn);
-
-    // 焚毁临时目录
-    if (fs.existsSync(tempDir)) {
-      await burner.burnDirectory(tempDir);
-    }
-
-    const { reportPath } = burner.saveReport(options.output);
-    burner.printSummary();
-    console.log(`  销毁报告: ${reportPath}`);
-  } else {
-    console.log('\n【第5步】跳过焚毁（--no-burn）');
-    console.log(`  ⚠ 临时数据保留在: ${tempDir}`);
-  }
-
-  // ========== 完成 ==========
-  console.log('\n╔══════════════════════════════════════╗');
-  console.log('║          纪念碑生成完成              ║');
-  console.log('╠══════════════════════════════════════╣');
-  console.log(`║  纪念碑页面: ${path.basename(htmlPath).padEnd(24)} ║`);
-  console.log(`║  结构数据:   ${path.basename(jsonPath).padEnd(24)} ║`);
-  if (options.burn !== false) {
-    console.log('║  临时数据:   请核对本次处理报告        ║');
-  }
-  console.log('╚══════════════════════════════════════╝');
-  console.log(`\n打开 ${htmlPath} 查看你的纪念碑。`);
-  console.log('可将 monument.json 上传到纪念碑谷平台。');
-
-  // 记录本次成功生成的时间，供下次 --incremental 使用
-  if (options.incremental) {
-    const pending = stateFile + '.' + process.pid + '.tmp';
-    try {
-      fs.writeFileSync(
-        pending,
-        JSON.stringify({
-          lastRun: startedAt,
-          messages: unifiedData.messages.length,
-          contacts: unifiedData.contacts.length
-        }, null, 2),
-        { encoding: 'utf8', flag: 'wx', mode: 0o600 }
-      );
-      fs.renameSync(pending, stateFile);
-      console.log(`\n增量状态已更新: .ember-state.json`);
-    } catch (e) {
-      process.exitCode = 1;
-      console.warn(`\n增量状态写入失败: ${e.message}`);
+  } finally {
+    // 清理放在 finally 里，且 discardRunDirectory 自身不抛异常：
+    // 上面的原始错误（analyze 失败、无新消息跳过等）必须原样暴露出来。
+    if (!runDirHandedOff) {
+      const cleanupError = discardRunDirectory(tempDir);
+      if (cleanupError) {
+        console.warn(`  ⚠ 清理临时目录失败: ${cleanupError.message}`);
+        console.warn(`    本次临时目录仍保留在: ${tempDir}`);
+      }
     }
   }
 }
