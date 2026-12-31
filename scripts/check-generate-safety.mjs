@@ -38,4 +38,8 @@ test('generate preserves the caller input and scopes cleanup to its own run', t 
   assert.equal(readFileSync(join(cwd, 'input.json'), 'utf8'), fixture);
   assert.equal(read('output/monument.json').meta.analysisMode, 'local-simulation');
   assert.equal(read('.ember-state.json').messages, 1);
+  // generate 保留输入，因此它的「保留输入文件」文案必须仍然成立；
+  // 破坏性警告只属于独立的 burn 命令（见 tests/burn-warning.test.js）。
+  assert.match(result.stdout, /仅处理本次运行创建的临时数据，保留输入文件/);
+  assert.doesNotMatch(result.stdout, /破坏性操作/);
 });

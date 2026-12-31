@@ -345,6 +345,9 @@ npm run valley:build
 # 检查环境状态
 ember status
 
+# 焚毁指定文件或目录（破坏性：直接覆写并删除你给的路径，先备份）
+ember burn --files ./out/export.json
+
 # 生成纪念碑
 ember generate [options]
 
@@ -483,7 +486,7 @@ node scripts/render.mjs data/analysis/analysis.json data/output
 
 - 读取现有文件在本地进行。在线采集会联系对应平台。
 - 配置对应密钥时，模型请求可包含统计、日期、发送者和抽样原文。要求模型隐去人名不等于发送前脱敏。仅在获得授权后处理敏感内容。未配置所选提供商密钥时，分析采用本地模拟，结果中 `meta.analysisMode` 为 `local-simulation`。
-- 兼容性变化：`generate` 不再自动删除 `--wechat`、`--qq`、`--feishu` 输入。成功后仅清理自建工作目录中的临时数据。独立的 `burn` 命令仍有破坏性。
+- 兼容性变化：`generate` 不再自动删除 `--wechat`、`--qq`、`--feishu` 输入。成功后仅清理自建工作目录中的临时数据。独立的 `burn` 命令是**破坏性**的：它不创建副本，会覆写并删除 `--files` / `--dir` 指定的文件（目录会递归展开）；执行前逐条列出将被销毁的文件，并且**不做交互确认**——非交互脚本里的既有行为保持不变，路径与备份请在调用前自行核对。
 - 焚毁后生成**操作用于审计的报告**（记录了哪些文件、多少轮、是否报错）
 
 ### 擦除能力的边界（重要）

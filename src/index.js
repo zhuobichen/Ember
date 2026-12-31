@@ -492,7 +492,7 @@ async function burnData(options) {
     throw new Error('请指定要焚毁的目录 (--dir) 或文件 (--files)');
   }
 
-  console.log('仅处理本次运行创建的临时数据，保留输入文件。\n');
+  printBurnWarning(targets);
 
   for (const target of targets) {
     if (fs.statSync(target).isDirectory()) {
@@ -505,6 +505,69 @@ async function burnData(options) {
   const { reportPath } = burner.saveReport(options.output);
   burner.printSummary();
   console.log(`销毁报告: ${reportPath}`);
+}
+
+/**
+ * 展开 burn 目标，列出真正会被覆写并删除的文件。
+ * 目录按 burner 的递归顺序展开；同一路径只列一次。
+ */
+function collectBurnFiles(targets) {
+  const files = [];
+  const missing = [];
+  const seen = new Set();
+
+  const walk = (target) => {
+    if (seen.has(target)) return;
+    seen.add(target);
+
+    let stats;
+    try {
+      stats = fs.statSync(target);
+    } catch {
+      missing.push(target);
+      return;
+    }
+
+    if (!stats.isDirectory()) {
+      files.push(target);
+      return;
+    }
+    for (const item of fs.readdirSync(target)) {
+      walk(path.join(target, item));
+    }
+  };
+
+  targets.forEach(walk);
+  return { files, missing };
+}
+
+/**
+ * burn 是破坏性命令：用户显式给出的路径会被覆写并删除。
+ * 这里必须先说清要销毁什么，不能复用 generate 那句「保留输入文件」。
+ */
+function printBurnWarning(targets) {
+  const { files, missing } = collectBurnFiles(targets);
+  const previewLimit = 20;
+
+  console.log('⚠ 破坏性操作：burn 不创建临时副本，你指定的文件会被覆写并删除，不可撤销。');
+  for (const file of files.slice(0, previewLimit)) {
+    console.log(`    - ${file}`);
+  }
+  if (files.length > previewLimit) {
+    console.log(`    … 其余 ${files.length - previewLimit} 个文件未逐一列出`);
+  }
+  for (const target of missing) {
+    console.log(`    - ${target}（当前不存在）`);
+  }
+  if (files.length > 0) {
+    console.log(`  共 ${files.length} 个文件将被销毁。需要保留的原件请先备份。`);
+  } else {
+    console.log('  没有找到可销毁的文件。');
+  }
+  if (missing.length > 0) {
+    console.log('  注意：不存在的路径会让 burn 报错退出（退出码 1）。');
+  }
+  console.log('');
 }
 
 /**
